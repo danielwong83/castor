@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Castor</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🃏</text></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <section id="lobby" class="screen">
+    <div class="lobby-card">
+      <h1>Castor</h1>
+      <p class="tag">Memory, nerve and fast hands · 2–8 players</p>
+      <label>Your name <input id="name" maxlength="16" autocomplete="off"></label>
+      <label>Room code <input id="room" maxlength="6" autocomplete="off" placeholder="e.g. FROG"></label>
+      <div class="row">
+        <button id="joinBtn" class="primary">Join room</button>
+        <button id="newBtn">New room</button>
+      </div>
+      <p id="lobbyErr" class="err"></p>
+      <details>
+        <summary>How to play</summary>
+        <div id="rules"></div>
+      </details>
+    </div>
+  </section>
+
+  <section id="game" class="screen hidden">
+    <header>
+      <div><strong>Castor</strong> · room <span id="roomCode"></span> <button id="copyLink" class="small">Copy invite link</button></div>
+      <div class="hdr-right"><span id="roundInfo"></span><button id="endGameBtn" class="small hidden">End game</button><button id="leaveBtn" class="small">Leave</button></div>
+    </header>
+    <main>
+      <div id="tableWrap">
+        <div id="table">
+          <div id="felt"></div>
+          <div id="seats"></div>
+          <div id="center"></div>
+          <div id="cursors"></div>
+        </div>
+      </div>
+      <aside>
+        <h3>Players</h3>
+        <ul id="playerList"></ul>
+        <h3>Log</h3>
+        <ul id="log"></ul>
+        <details>
+          <summary>Rules</summary>
+          <div id="rules2"></div>
+        </details>
+      </aside>
+    </main>
+    <footer>
+      <div id="status"></div>
+      <div id="actions"></div>
+    </footer>
+    <div id="results" class="hidden"></div>
+    <div id="toasts"></div>
+  </section>
+
+  <template id="rulesTpl">
+    <ul class="rules">
+      <li>Everyone gets 4 face-down cards. At the start you see your <b>two nearest</b> cards once — memorise them.</li>
+      <li><b>Goal:</b> lowest total when the round ends. A 1 · 2–10 face value · J, Q, black K 10 · <b>red King −5</b>. No Jokers.</li>
+      <li><b>Your turn:</b> draw from the deck, or take the top discard. Then either swap it with one of your cards (that card is discarded face-up) or, if it came from the deck, discard it.</li>
+      <li><b>Powers</b> (only when discarding a card you just drew from the deck):
+        <b>8</b> look at one of your own cards · <b>9</b> look at any card, yours or someone else's · <b>10</b> swap two cards belonging to two different players (without looking).</li>
+      <li><b>Snap!</b> Any time, anyone can click a card (yours or another player's) that matches the rank on top of the discard pile. Right → it's discarded (if it was someone else's, give them one of yours). Wrong → it's shown to everyone and you take a penalty card.</li>
+      <li><b>Out of turn:</b> pick up from the deck when it isn't your turn and you keep that card as a penalty.</li>
+      <li><b>Empty deck:</b> the top discard stays; the rest of the discard pile is shuffled to form a new deck.</li>
+      <li><b>Castor:</b> at the start of your turn, before picking anything up, call Castor. Everyone else gets one last turn and your cards are locked. Then everyone reveals and adds their hand to their score. Caller alone on lowest → <b>−40</b>. Caller not lowest, or tied for lowest → caller <b>+20</b> and each other lowest player <b>+10</b>.</li>
+      <li>Watch the cursors. You can see who's hovering, peeking and swapping.</li>
+    </ul>
+  </template>
+
+  <script src="client.js"></script>
+</body>
+</html>
