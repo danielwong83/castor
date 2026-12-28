@@ -14,13 +14,24 @@ function setup(n = 3) {
   for (let i = 0; i < n; i++) g.addPlayer('p' + i, 'P' + i);
   g.act('p0', 'start');
   for (let i = 0; i < n; i++) g.act('p' + i, 'ready');
+  // Fixed hands (each rank at most twice across hands, no 8/9/10) so tests can
+  // always find any rank they need in the deck.
+  const FIXED = [['A', '2', '3', '4'], ['5', '6', '7', 'J'], ['Q', 'K', 'A', '2'], ['3', '4', '5', '6']];
+  setHands(g, Object.fromEntries(g.players.map((p, i) => [p.id, FIXED[i]])));
   return g;
 }
 const rankOf = (g, cid) => g.card(cid).rank;
+// Remove and return a matching card from the deck, or from under the top discard.
+function takeCard(g, pred) {
+  let i = g.deck.findIndex((id) => pred(g.card(id)));
+  if (i >= 0) return g.deck.splice(i, 1)[0];
+  i = g.discard.slice(0, -1).findIndex((id) => pred(g.card(id)));
+  if (i >= 0) return g.discard.splice(i, 1)[0];
+  throw new Error('no matching card left in the deck or discard pile');
+}
 // Force a specific card to the top of the deck
 function stackDeck(g, pred) {
-  const i = g.deck.findIndex((id) => pred(g.card(id)));
-  const [id] = g.deck.splice(i, 1);
+  const id = takeCard(g, pred);
   g.deck.push(id);
   return id;
 }
@@ -167,49 +178,142 @@ test('wrong snap gives penalty card and flashes publicly', () => {
   g.clearTimers();
 });
 
-test("snapping an opponent's card requires giving one back", () => {
-  const g = setup();
+// Discard a card of the given rank via a normal turn, so it's the snap target.
+function discardRank(g, rank) {
   const cur = g.current().id;
-  const victim = 'p1', snapper = 'p2';
-  const target = g.player(victim).hand[3];
-  stackDeck(g, (c) => c.rank === rankOf(g, target));
+  stackDeck(g, (c) => c.rank === rank);
   g.act(cur, 'drawDeck'); g.act(cur, 'discardHeld');
   if (g.power) g.act(cur, 'skip');
+}
+// Give a player a hand of exactly these ranks (taken from the deck; their old cards go back).
+function setHand(g, pid, ranks) {
+  const p = g.player(pid);
+  g.deck.unshift(...p.hand.filter((c) => c != null));
+  p.hand = ranks.map((r) => takeCard(g, (c) => c.rank === r));
+}
+// Fixed hands for everyone, so the deck's contents are predictable.
+function setHands(g, spec) {
+  for (const pid of Object.keys(spec)) { const p = g.player(pid); g.deck.unshift(...p.hand.filter((c) => c != null)); p.hand = []; }
+  for (const [pid, ranks] of Object.entries(spec)) setHand(g, pid, ranks);
+}
+
+test("snapping an opponent's card: victim draws 2, snapper gives nothing", () => {
+  const g = setup();
+  const victim = 'p1', snapper = 'p2';
+  setHands(g, { p0: ['2', '2', '2', '2'], p1: ['3', '3', '3', '5'], p2: ['A', 'A', 'A', 'A'] });
+  const target = g.player(victim).hand[3];
+  discardRank(g, '5');
+  const snapperHand = [...g.player(snapper).hand];
   g.act(snapper, 'snap', { owner: victim, slot: 3 });
-  assert.ok(g.view(snapper).pendingGive);
-  assert.throws(() => g.act(snapper, 'snap', { owner: victim, slot: 0 }), /Give/);
-  const given = g.player(snapper).hand[1];
-  g.act(snapper, 'give', { slot: 1 });
-  assert.strictEqual(g.player(victim).hand[3], given);
-  assert.strictEqual(g.player(snapper).hand[1], null);
+  assert.ok(g.discard.at(-1) === target);
+  assert.strictEqual(g.slotCount(g.player(victim)), 5, '4 - 1 + 2');
+  assert.notStrictEqual(g.player(victim).hand[3], null, 'snapped slot refilled');
+  assert.deepStrictEqual(g.player(snapper).hand, snapperHand, "snapper's hand untouched");
   g.clearTimers();
 });
 
-test('castor: others get one turn, then reveal & scoring', () => {
+test('snapping your own last card draws you a replacement', () => {
+  const g = setup();
+  setHands(g, { p0: ['2', '2', '2', '2'], p1: ['3', '3', '3', '3'], p2: ['5'] });
+  discardRank(g, '5');
+  g.act('p2', 'snap', { owner: 'p2', slot: 0 });
+  assert.strictEqual(g.slotCount(g.player('p2')), 1);
+  assert.strictEqual(g.castorCaller, null, 'no automatic Castor');
+});
+
+test("someone else snapping your last card gives you 2", () => {
+  const g = setup();
+  setHands(g, { p0: ['2', '2', '2', '2'], p1: ['5'], p2: ['3', '3', '3', '3'] });
+  discardRank(g, '5');
+  g.act('p2', 'snap', { owner: 'p1', slot: 0 });
+  assert.strictEqual(g.slotCount(g.player('p1')), 2);
+  assert.strictEqual(g.castorCaller, null);
+});
+
+test('only one snap per discard; a late right-rank snap is shown to all, no penalty', () => {
+  const g = setup();
+  setHands(g, { p0: ['2', '2', '2', '2'], p1: ['5', 'A', 'A', 'A'], p2: ['5', '3', '3', '3'] });
+  discardRank(g, '5');
+  g.act('p1', 'snap', { owner: 'p1', slot: 0 });
+  const before = g.slotCount(g.player('p2'));
+  g.act('p2', 'snap', { owner: 'p2', slot: 0 });
+  assert.strictEqual(g.slotCount(g.player('p2')), before, 'no penalty');
+  assert.notStrictEqual(g.player('p2').hand[0], null, 'card stays in hand');
+  assert.ok(g.view('p0').players.find((p) => p.id === 'p2').hand[0].face, 'everyone sees it');
+  g.clearTimers();
+});
+
+test('late snap with the wrong rank is penalised as usual', () => {
+  const g = setup();
+  setHands(g, { p0: ['2', '2', '2', '2'], p1: ['5', 'A', 'A', 'A'], p2: ['6', '3', '3', '3'] });
+  discardRank(g, '5');
+  g.act('p1', 'snap', { owner: 'p1', slot: 0 });
+  g.act('p2', 'snap', { owner: 'p2', slot: 0 });
+  assert.strictEqual(g.slotCount(g.player('p2')), 5);
+  g.clearTimers();
+});
+
+test('a new discard reopens snapping', () => {
+  const g = setup();
+  setHands(g, { p0: ['2', '2', '2', '2'], p1: ['5', '7', 'A', 'A'], p2: ['5', '7', '3', '3'] });
+  discardRank(g, '5');
+  g.act('p1', 'snap', { owner: 'p1', slot: 0 });
+  discardRank(g, '7');
+  g.act('p2', 'snap', { owner: 'p2', slot: 1 });
+  assert.strictEqual(g.player('p2').hand[1], null);
+  g.clearTimers();
+});
+
+test('castor: caller still plays their turn, others get one turn, then final snaps, then reveal', () => {
   const g = setup(3);
   const caller = g.current().id;
   g.act(caller, 'callCastor');
-  assert.throws(() => g.act(g.current().id, 'callCastor'), /already/);
+  assert.strictEqual(g.current().id, caller, 'still the caller\'s turn');
+  assert.throws(() => g.act(caller, 'callCastor'), /already/);
+  g.act(caller, 'drawDeck'); g.act(caller, 'swap', { slot: 0 });
   for (let i = 0; i < 2; i++) {
     const p = g.current().id;
+    assert.notStrictEqual(p, caller);
     g.act(p, 'drawDeck');
     g.act(p, 'swap', { slot: 0 });
   }
+  assert.strictEqual(g.phase, 'play');
+  assert.strictEqual(g.turnPhase, 'ending');
+  assert.strictEqual(g.view('p1').turn, null, 'nobody has a turn during final snaps');
+  assert.ok(g.view('p1').finalMs > 0);
+  assert.throws(() => g.act(caller, 'drawDeck'), /ending/);
+  assert.throws(() => g.act('p1', 'drawDeck'), /ending/);
+  assert.ok(g.view('p1').players.every((p) => p.hand.every((c) => !c || !c.face)), 'not revealed yet');
+  g.clearTimers();
+  g.endRound();
   assert.strictEqual(g.phase, 'reveal');
   const v = g.view('p1');
   assert.ok(v.players.every((p) => p.hand.every((c) => !c || c.face)), 'all revealed');
   assert.strictEqual(v.results.totals.length, 3);
 });
 
-test("caller's cards are locked against swaps and snaps by others", () => {
+test("caller's cards can be swapped by a 10 and snapped (including during final snaps)", () => {
   const g = setup(3);
   const caller = g.current().id;
   g.act(caller, 'callCastor');
+  g.act(caller, 'drawDeck'); g.act(caller, 'swap', { slot: 0 });
   const cur = g.current().id;
   stackDeck(g, (c) => c.rank === '10');
   g.act(cur, 'drawDeck'); g.act(cur, 'discardHeld');
-  assert.throws(() => g.act(cur, 'select', { owner: caller, slot: 0 }), /locked/);
-  assert.throws(() => g.act(cur, 'snap', { owner: caller, slot: 0 }), /locked/);
+  const a = g.player(caller).hand[0], b = g.player(cur).hand[1];
+  g.act(cur, 'select', { owner: caller, slot: 0 });
+  g.act(cur, 'select', { owner: cur, slot: 1 });
+  assert.strictEqual(g.player(caller).hand[0], b);
+  assert.strictEqual(g.player(cur).hand[1], a);
+  // play round to the final-snaps window
+  const last = g.current().id;
+  const others = g.players.map((p) => p.id).filter((id) => id !== caller);
+  setHands(g, { [caller]: ['5', 'A', 'A', 'A'], [others[0]]: ['2', '2', '3', '3'], [others[1]]: ['2', '2', '3', '3'] });
+  discardRank(g, '5');
+  assert.strictEqual(g.turnPhase, 'ending');
+  g.act(last, 'snap', { owner: caller, slot: 0 });
+  assert.strictEqual(g.slotCount(g.player(caller)), 5, 'caller snapped and drew 2');
+  g.clearTimers();
 });
 
 test('8 players can join, 9th rejected', () => {
@@ -225,6 +329,7 @@ test('8 players can join, 9th rejected', () => {
 const findCard = (g, rank, red) => [...g.cards.values()].find((c) => c.rank === rank && (red == null || c.red === red)).id;
 function handsWith(g, spec) {
   // spec: { playerId: [rank, ...] } — assigns real cards (removing them from wherever they are)
+  for (const pid of Object.keys(spec)) g.player(pid).hand = [];
   for (const [pid, ranks] of Object.entries(spec)) {
     g.player(pid).hand = ranks.map((r) => {
       const [rank, red] = Array.isArray(r) ? r : [r, undefined];
@@ -451,10 +556,7 @@ test('random full games never crash', () => {
       const ow = g.players[Math.floor(Math.random() * n)];
       try { g.lastWrongSnap.clear(); g.act(sn.id, 'snap', { owner: ow.id, slot: Math.floor(Math.random() * ow.hand.length) }); } catch {}
       if (Math.random() < 0.05) { const op = g.players[Math.floor(Math.random() * n)]; if (op.id !== g.current().id) try { g.act(op.id, 'drawDeck'); } catch {} }
-      for (const [from] of g.pendingGives) {
-        const gp = g.player(from);
-        g.act(from, 'give', { slot: gp.hand.findIndex((c) => c != null) });
-      }
+      if (g.turnPhase === 'ending') { g.clearTimers(); g.endRound(); break; }
       try {
         if (g.turnPhase === 'draw') {
           if (Math.random() < 0.05 && g.castorCaller == null) g.act(p.id, 'callCastor');

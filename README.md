@@ -32,9 +32,10 @@ Open the page, enter a name, and click **New room**. Then share the invite link.
   - 10: swap two cards belonging to two different players, without looking (you can include yourself)
 - **Out of turn.** Picking up from the deck when it isn't your turn: you keep that card as a penalty (face down, unseen).
 - **Empty deck.** The top discard stays; the rest of the discard pile is shuffled to form the new deck.
-- **Snap.** Anyone can do this at any time. If you click a card that matches the rank on top of the discard pile, it's discarded. If the card was another player's, you give them one of yours. A wrong snap shows the card to everyone and gives you a penalty card (1s cooldown).
-- **Castor.** Call it at the start of your turn, before picking anything up. Everyone else gets one more turn, and the caller's cards are locked against swaps and snaps.
-- Running out of cards counts as an automatic Castor.
+- **Snap.** Anyone can do this at any time. If you click a card that matches the rank on top of the discard pile, it's discarded. If the card was another player's, that player draws 2 penalty cards from the deck. If you snap your own last card, you draw 1, so nobody is left with no cards. A wrong snap shows the card to everyone and gives you a penalty card (1s cooldown).
+- **One snap per discard.** Once a card has been snapped on the current discard, no more snaps are allowed until a new card is discarded by normal play. A late snap with the right rank isn't penalised, but the card is shown to everyone. A late snap with the wrong rank is a normal wrong snap.
+- **Castor.** Call it at the start of your turn, before picking anything up. You still play that turn, then everyone else gets one more. The caller's cards aren't protected: they can still be snapped or swapped by a 10. When play returns to the caller there's a 5-second window of snaps only, then the cards are revealed and scored.
+- Running out of cards with nothing left to draw counts as an automatic Castor (fallback only).
 - **Scoring:** each round you add your hand total to your score (lower is better), plus:
   - caller is the only lowest: caller −40
   - caller isn't lowest, or is tied for lowest: caller +20, and each other player on the lowest total +10 (deliberate: they're punished for not calling Castor themselves)

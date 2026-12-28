@@ -113,8 +113,18 @@
 
   // ---------- state ----------
   let lastLogId = 0, lastDiscard = 0, resultsHidden = false, lastPhase = null;
+  // Final-snaps countdown: the server sends the time left; tick it locally.
+  let finalDeadline = null, countdownTimer = null;
+  function updateCountdown() {
+    if (!finalDeadline) return;
+    const secs = Math.max(0, Math.ceil((finalDeadline - Date.now()) / 1000));
+    for (const n of document.querySelectorAll('.final-count')) n.textContent = secs;
+  }
   function onState(s) {
     const firstState = !state;
+    finalDeadline = s.finalMs != null ? Date.now() + s.finalMs : null;
+    if (finalDeadline && !countdownTimer) countdownTimer = setInterval(updateCountdown, 250);
+    if (!finalDeadline && countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
     const nChanged = state && state.players.length !== s.players.length;
     state = s;
     if (firstState) lastLogId = s.log.length ? s.log[s.log.length - 1].id : 0;
@@ -148,14 +158,11 @@
   // What a plain click on this card would do for me right now (null = snap).
   function clickAction(owner) {
     if (!state || state.phase !== 'play') return null;
-    if (state.pendingGive) return owner === myId ? 'give' : null;
     if (!isMyTurn()) return null;
     if (state.turnPhase === 'holding') return owner === myId ? 'swap' : null;
     if (state.turnPhase === 'power' && state.power.step === 'select') {
       const t = state.power.type;
       if (t === 'peekSelf') return owner === myId ? 'select' : null;
-      if (t === 'peekAny') return 'select';
-      if (owner !== myId && owner === state.castorCaller) return null;
       return 'select';
     }
     return null;
@@ -189,7 +196,6 @@
           node.dataset.owner = p.id;
           node.dataset.slot = slot;
           if (c.face && state.phase !== 'reveal') node.classList.add('mine-visible');
-          if (p.id === state.castorCaller && state.phase === 'play') node.appendChild(el('span', 'lock', '🔒'));
           const peek = state.peeks.find((k) => k.owner === p.id && k.slot === slot);
           if (peek) {
             const by = playerById(peek.by);
@@ -250,8 +256,12 @@
       c.appendChild(h);
     }
     if (state.castorCaller && state.phase === 'play') {
-      c.appendChild(el('div', 'castor-banner', `CASTOR called by ${playerById(state.castorCaller)?.name}`));
+      const ending = state.turnPhase === 'ending';
+      c.appendChild(el('div', 'castor-banner', ending
+        ? 'Last chance to snap! Scores in <span class="final-count"></span>s'
+        : `CASTOR called by ${escapeHtml(playerById(state.castorCaller)?.name || '')}`));
     }
+    updateCountdown();
   }
 
   function renderSide() {
@@ -303,8 +313,9 @@
       return;
     }
     // play
-    if (s.pendingGive) {
-      st.innerHTML = `You snapped ${playerById(s.pendingGive.to)?.name}'s card. <b>Click one of your cards to give them.</b>`;
+    if (s.turnPhase === 'ending') {
+      st.innerHTML = `<b>Last chance to snap!</b> Scores are revealed in <span class="final-count"></span>s.${snapHint}`;
+      updateCountdown();
       return;
     }
     if (!isMyTurn()) {
@@ -318,7 +329,7 @@
       st.innerHTML = `<b>Your turn.</b> Click the deck to draw, or the discard pile to take its top card.${snapHint}`;
       btn('Draw', () => act('drawDeck'));
       btn('Take discard', () => act('drawDiscard')).disabled = !s.discardTop;
-      btn('Call CASTOR', () => { if (confirm('Call Castor? Everyone else gets one more turn.')) act('callCastor'); }, 'danger').disabled = !!s.castorCaller;
+      btn('Call CASTOR', () => { if (confirm('Call Castor? You still play this turn, then everyone else gets one more.')) act('callCastor'); }, 'danger').disabled = !!s.castorCaller;
     } else if (s.turnPhase === 'holding') {
       st.innerHTML = s.held.from === 'deck'
         ? '<b>Click one of your cards to swap it</b>, or discard the drawn card (powers trigger on discard).'
@@ -371,7 +382,6 @@
     const owner = t.dataset.owner, slot = Number(t.dataset.slot);
     const forceSnap = e.shiftKey || e.type === 'contextmenu';
     const a = forceSnap ? null : clickAction(owner);
-    if (a === 'give') return act('give', { slot });
     if (a === 'swap') return act('swap', { slot });
     if (a === 'select') return act('select', { owner, slot });
     if (state.phase === 'play') act('snap', { owner, slot });

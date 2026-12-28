@@ -10,13 +10,14 @@ const COLORS = ['#ff5a5f', '#3ddc84', '#4f8cff', '#ffb020', '#b46bff', '#22d3ee'
 const MAX_PLAYERS = 8;
 const MIN_PLAYERS = 2;
 const HAND_SIZE = 4;
+const SNAPPED_PENALTY = 2; // cards drawn by a player whose card someone else snaps
 const INITIAL_PEEK_SLOTS = [2, 3]; // the two cards nearest the player
 
 // Timings (ms)
 const T = {
   peekView: 5000,      // how long a 7/8/9/10 peek stays visible
   publicFlash: 2500,   // wrong snap: card shown to everyone
-  giveTimeout: 10000,  // after snapping an opponent's card, time to choose a card to give
+  finalSnaps: 5000,    // after the last turn of a Castor round: snaps still allowed before scoring
   snapCooldown: 1000,  // after a wrong snap
   absentTurn: 15000,   // a disconnected player's turn is skipped after this
 };
@@ -77,13 +78,14 @@ class Game {
     this.deck = [];
     this.discard = [];
     this.turn = 0;
-    this.turnPhase = 'draw'; // draw | holding | power
+    this.turnPhase = 'draw'; // draw | holding | power | ending (final snaps after a Castor round)
     this.held = null;        // { cardId, from: 'deck'|'discard' }
     this.power = null;       // { type, step: 'select'|'view', sel: [{owner,slot}] }
     this.castorCaller = null;
     this.privateReveals = new Map(); // playerId -> Map(key -> reason)
     this.publicReveals = new Set();  // keys visible to all
-    this.pendingGives = new Map();   // fromId -> { to, slot }
+    this.snapClosed = new Set();     // discard card ids that have already been snapped on (one snap per discard)
+    this.endsAt = null;              // when the final-snaps window closes
     this.lastWrongSnap = new Map();
     this.results = null;
     this.clearTimers();
@@ -121,6 +123,24 @@ class Game {
     return p.hand[slot];
   }
   slotCount(p) { return p.hand.filter((c) => c != null).length; }
+  // A card discarded by normal play opens a fresh snap window.
+  pushDiscard(cid) { this.snapClosed.delete(cid); this.discard.push(cid); }
+  // Put a card face down into a hand: first empty slot, else a new slot.
+  addToHand(p, cid) {
+    const free = p.hand.indexOf(null);
+    if (free >= 0) p.hand[free] = cid; else p.hand.push(cid);
+  }
+  // Draw up to n cards from the deck into p's hand; returns how many were drawn.
+  drawInto(p, n) {
+    let got = 0;
+    for (let i = 0; i < n; i++) {
+      const c = this.drawFromDeck();
+      if (c == null) break;
+      this.addToHand(p, c);
+      got++;
+    }
+    return got;
+  }
 
   // ---------- lobby ----------
   addPlayer(id, name) {
@@ -149,8 +169,8 @@ class Game {
     if (!connected && this.phase === 'peek') this.maybeFinishPeek();
     if (!connected && this.phase === 'play' && this.current()?.id === id) {
       this.later(T.absentTurn, () => {
-        if (this.phase === 'play' && this.current()?.id === id && !p.connected) {
-          if (this.held) { this.discard.push(this.held.cardId); this.held = null; }
+        if (this.phase === 'play' && this.turnPhase !== 'ending' && this.current()?.id === id && !p.connected) {
+          if (this.held) { this.pushDiscard(this.held.cardId); this.held = null; }
           this.addLog(`${p.name}'s turn skipped (disconnected)`);
           this.endTurn();
         }
@@ -212,17 +232,30 @@ class Game {
     for (let i = 0; i < n; i++) {
       this.turn = (this.turn + 1) % n;
       const p = this.current();
-      if (p.id === this.castorCaller) return this.endRound();
+      if (p.id === this.castorCaller) return this.beginFinalSnaps();
       if (p.connected) return;
       this.addLog(`${p.name} skipped (disconnected)`);
     }
     this.endRound();
   }
 
+  // Play has come back round to the Castor caller. Nobody takes another turn, but
+  // snaps are still allowed for a few seconds before the cards are revealed.
+  beginFinalSnaps() {
+    this.power = null;
+    this.held = null;
+    this.turnPhase = 'ending';
+    this.endsAt = Date.now() + T.finalSnaps;
+    this.addLog(`Last chance to snap! Scores in ${T.finalSnaps / 1000} seconds`, 'big');
+    this.later(T.finalSnaps, () => { if (this.phase === 'play' && this.turnPhase === 'ending') this.endRound(); });
+  }
+
+  // Fallback only: hands are refilled after a snap, so this happens only if the
+  // deck and discard pile had nothing left to draw.
   checkEmpty(p) {
-    if (this.phase === 'play' && this.slotCount(p) === 0 && !this.pendingGives.has(p.id) && this.castorCaller == null) {
+    if (this.phase === 'play' && this.slotCount(p) === 0 && this.castorCaller == null) {
       this.castorCaller = p.id;
-      this.addLog(`${p.name} has no cards left — automatic CASTOR!`, 'big');
+      this.addLog(`${p.name} has no cards left and none to draw — automatic CASTOR!`, 'big');
     }
   }
 
@@ -230,7 +263,8 @@ class Game {
     this.clearTimers();
     this.phase = 'reveal';
     this.power = null;
-    if (this.held) { this.discard.push(this.held.cardId); this.held = null; }
+    this.endsAt = null;
+    if (this.held) { this.pushDiscard(this.held.cardId); this.held = null; }
     const totals = this.players.map((p) => ({
       id: p.id,
       total: p.hand.filter((c) => c != null).reduce((s, c) => s + cardValue(this.card(c)), 0),
@@ -264,9 +298,9 @@ class Game {
 
   requireTurn(p, phase) {
     if (this.phase !== 'play') fail('Not playing');
+    if (this.turnPhase === 'ending') fail('The round is ending: snaps only');
     if (this.current().id !== p.id) fail('Not your turn');
     if (phase && this.turnPhase !== phase) fail('Not now');
-    if (this.pendingGives.has(p.id)) fail('Give a card first');
   }
 
   // ---------- leaving / kicking / ending ----------
@@ -276,7 +310,7 @@ class Game {
     if (idx < 0) return;
     const t = this.players[idx];
     const wasCurrent = this.phase === 'play' && idx === this.turn;
-    if (wasCurrent && this.held) { this.discard.push(this.held.cardId); this.held = null; }
+    if (wasCurrent && this.held) { this.pushDiscard(this.held.cardId); this.held = null; }
     for (const cid of t.hand) if (cid != null) this.deck.splice(crypto.randomInt(this.deck.length + 1), 0, cid);
     t.hand = [];
     this.players.splice(idx, 1);
@@ -286,8 +320,6 @@ class Game {
     this.privateReveals.delete(id);
     for (const m of this.privateReveals.values()) for (const k of [...m.keys()]) if (k.startsWith(id + ':')) m.delete(k);
     for (const k of [...this.publicReveals]) if (k.startsWith(id + ':')) this.publicReveals.delete(k);
-    this.pendingGives.delete(id);
-    for (const [from, g] of [...this.pendingGives]) if (g.to === id) this.pendingGives.delete(from);
     this.lastWrongSnap.delete(id);
     if (this.power && !wasCurrent) this.power.sel = this.power.sel.filter((s) => s.owner !== id);
     if (this.hostId === id) this.hostId = this.players.find((x) => x.connected)?.id ?? this.players[0]?.id ?? null;
@@ -301,13 +333,19 @@ class Game {
       this.results.winners = this.results.winners.filter((x) => x !== id);
       return;
     }
+    if (this.phase === 'play' && this.turnPhase === 'ending') {
+      // Final snaps: nobody takes a turn, the pending timer still ends the round.
+      if (idx < this.turn) this.turn -= 1;
+      if (this.turn >= this.players.length) this.turn = 0;
+      return;
+    }
     if (this.phase === 'play') {
       if (idx < this.turn) this.turn -= 1;
       else if (wasCurrent) {
         if (this.turn >= this.players.length) this.turn = 0;
         this.power = null;
         this.turnPhase = 'draw';
-        if (this.current().id === this.castorCaller) return this.endRound();
+        if (this.current().id === this.castorCaller) return this.beginFinalSnaps();
         if (!this.current().connected) this.endTurn();
       }
     }
@@ -358,6 +396,7 @@ class Game {
   }
 
   a_drawDeck(p) {
+    if (this.phase === 'play' && this.turnPhase === 'ending') fail('The round is ending: snaps only');
     if (this.phase === 'play' && this.current().id !== p.id) return this.outOfTurnPickup(p);
     this.requireTurn(p, 'draw');
     const c = this.drawFromDeck();
@@ -371,8 +410,7 @@ class Game {
   outOfTurnPickup(p) {
     const c = this.drawFromDeck();
     if (c == null) fail('The deck is empty');
-    const free = p.hand.indexOf(null);
-    if (free >= 0) p.hand[free] = c; else p.hand.push(c);
+    this.addToHand(p, c);
     this.addLog(`✗ ${p.name} picked up a card out of turn — keeps it as a penalty`, 'bad');
   }
 
@@ -385,12 +423,14 @@ class Game {
     this.addLog(`${p.name} took the ${label(this.card(c))} from the discard`);
   }
 
+  // Called at the start of your turn, before picking up. You still play this
+  // turn; everyone else then gets one more, and the round ends when play
+  // comes back to you (after a short final-snaps window).
   a_callCastor(p) {
     this.requireTurn(p, 'draw');
     if (this.castorCaller != null) fail('Castor already called');
     this.castorCaller = p.id;
-    this.addLog(`${p.name} called CASTOR! Everyone else gets one more turn`, 'big');
-    this.endTurn();
+    this.addLog(`${p.name} called CASTOR! They finish this turn, then everyone else gets one more`, 'big');
   }
 
   a_swap(p, { slot }) {
@@ -398,7 +438,7 @@ class Game {
     const old = this.cardAt(p.id, slot);
     if (old == null) fail('Pick one of your cards');
     p.hand[slot] = this.held.cardId;
-    this.discard.push(old);
+    this.pushDiscard(old);
     this.addLog(`${p.name} swapped a card into slot ${slot + 1}, discarding ${label(this.card(old))}`);
     this.endTurn();
   }
@@ -407,7 +447,7 @@ class Game {
     this.requireTurn(p, 'holding');
     if (this.held.from !== 'deck') fail('A card taken from the discard must be swapped in');
     const c = this.card(this.held.cardId);
-    this.discard.push(c.id);
+    this.pushDiscard(c.id);
     this.held = null;
     const pw = cardPower(c);
     this.addLog(`${p.name} discarded ${label(c)}${pw ? ' — ' + POWER_TEXT[pw] : ''}`);
@@ -416,11 +456,10 @@ class Game {
     this.turnPhase = 'power';
   }
 
-  validTarget(p, owner, slot, needOwn, forSwap) {
+  validTarget(p, owner, slot, needOwn) {
     if (this.cardAt(owner, slot) == null) fail('No card there');
     if (needOwn === true && owner !== p.id) fail('Pick one of your own cards');
     if (needOwn === false && owner === p.id) fail("Pick another player's card");
-    if (forSwap && owner === this.castorCaller && owner !== p.id) fail("The Castor caller's cards are locked");
   }
 
   a_select(p, { owner, slot }) {
@@ -428,7 +467,7 @@ class Game {
     const pw = this.power;
     if (pw.step !== 'select') fail('Not now');
     if (pw.type === 'peekSelf' || pw.type === 'peekAny') {
-      this.validTarget(p, owner, slot, pw.type === 'peekSelf' ? true : undefined, false);
+      this.validTarget(p, owner, slot, pw.type === 'peekSelf' ? true : undefined);
       pw.sel = [{ owner, slot }];
       pw.step = 'view';
       this.reveal(p.id, owner, slot, 'power');
@@ -438,7 +477,7 @@ class Game {
       return;
     }
     // swapAny: pick two cards from two different players (any players, including yourself)
-    this.validTarget(p, owner, slot, undefined, true);
+    this.validTarget(p, owner, slot, undefined);
     const existing = pw.sel.findIndex((x) => x.owner === owner && x.slot === slot);
     if (existing >= 0) { pw.sel.splice(existing, 1); return; }
     pw.sel = pw.sel.filter((x) => x.owner !== owner); // one card per player
@@ -471,60 +510,53 @@ class Game {
     this.endTurn();
   }
 
+  // Snap: anyone, any time during play (including the final-snaps window).
+  // Only one snap is allowed per discarded card.
   a_snap(p, { owner, slot }) {
     if (this.phase !== 'play') fail('Not now');
-    if (this.pendingGives.has(p.id)) fail('Give a card first');
     const top = this.topDiscard();
     if (!top) fail('Nothing to snap on yet');
     const cid = this.cardAt(owner, slot);
     if (cid == null) fail('No card there');
-    if (owner === this.castorCaller && owner !== p.id) fail("The Castor caller's cards are locked");
     if (Date.now() - (this.lastWrongSnap.get(p.id) || 0) < T.snapCooldown) fail('Too fast!');
     const o = this.player(owner);
     const c = this.card(cid);
     const whose = owner === p.id ? 'their own' : `${o.name}'s`;
+    const k = key(owner, slot);
+    const flash = () => {
+      this.publicReveals.add(k);
+      this.later(T.publicFlash, () => this.publicReveals.delete(k));
+    };
+
+    if (c.rank === top.rank && this.snapClosed.has(top.id)) {
+      // Right rank, but someone already snapped on this discard: no penalty,
+      // but the card is shown to everyone.
+      flash();
+      this.addLog(`${p.name} was too slow to snap ${whose} ${label(c)}. It's shown to everyone`, 'bad');
+      return;
+    }
 
     if (c.rank === top.rank) {
       o.hand[slot] = null;
+      this.snapClosed.add(top.id);
+      this.snapClosed.add(cid);
       this.discard.push(cid);
-      for (const m of this.privateReveals.values()) m.delete(key(owner, slot));
+      for (const m of this.privateReveals.values()) m.delete(k);
       this.addLog(`⚡ ${p.name} snapped ${whose} ${label(c)}!`, 'snap');
-      if (owner !== p.id && this.slotCount(p) > 0) {
-        this.pendingGives.set(p.id, { to: owner, slot });
-        this.later(T.giveTimeout, () => {
-          if (!this.pendingGives.has(p.id)) return;
-          const slots = p.hand.map((x, i) => (x != null ? i : -1)).filter((i) => i >= 0);
-          this.a_give(p, { slot: slots[crypto.randomInt(slots.length)] });
-        });
+      if (owner !== p.id) {
+        const got = this.drawInto(o, SNAPPED_PENALTY);
+        if (got) this.addLog(`${o.name} draws ${got} card${got > 1 ? 's' : ''} for being snapped`);
+      } else if (this.slotCount(o) === 0) {
+        if (this.drawInto(o, 1)) this.addLog(`${o.name} snapped their last card and draws a new one`);
       }
       this.checkEmpty(o);
     } else {
-      const k = key(owner, slot);
-      this.publicReveals.add(k);
-      this.later(T.publicFlash, () => this.publicReveals.delete(k));
+      flash();
       this.lastWrongSnap.set(p.id, Date.now());
       const pen = this.drawFromDeck();
-      if (pen != null) {
-        const free = p.hand.indexOf(null);
-        if (free >= 0) p.hand[free] = pen; else p.hand.push(pen);
-      }
-      this.addLog(`✗ ${p.name} wrongly snapped ${whose} ${label(c)} — penalty card`, 'bad');
+      if (pen != null) this.addToHand(p, pen);
+      this.addLog(`✗ ${p.name} wrongly snapped ${whose} ${label(c)}, penalty card`, 'bad');
     }
-  }
-
-  a_give(p, { slot }) {
-    const pg = this.pendingGives.get(p.id);
-    if (!pg) fail('Nothing to give');
-    const cid = this.cardAt(p.id, slot);
-    if (cid == null) fail('Pick one of your cards');
-    const to = this.player(pg.to);
-    p.hand[slot] = null;
-    for (const m of this.privateReveals.values()) m.delete(key(p.id, slot));
-    if (to.hand[pg.slot] == null) to.hand[pg.slot] = cid;
-    else { const free = to.hand.indexOf(null); if (free >= 0) to.hand[free] = cid; else to.hand.push(cid); }
-    this.pendingGives.delete(p.id);
-    this.addLog(`${p.name} gave their slot-${slot + 1} card to ${to.name}`);
-    this.checkEmpty(p);
   }
 
   // ---------- per-viewer state ----------
@@ -552,7 +584,7 @@ class Game {
           return { face: visible ? face(cid) : null };
         }),
       })),
-      turn: this.phase === 'play' ? cur?.id : null,
+      turn: this.phase === 'play' && this.turnPhase !== 'ending' ? cur?.id : null,
       turnPhase: this.turnPhase,
       held: this.held ? { by: cur.id, from: this.held.from, card: (cur.id === viewerId || this.held.from === 'discard') ? face(this.held.cardId) : null } : null,
       power: this.power ? { type: this.power.type, step: this.power.step, sel: this.power.sel } : null,
@@ -560,9 +592,8 @@ class Game {
       discardCount: this.discard.length,
       deckCount: this.deck.length,
       castorCaller: this.castorCaller,
+      finalMs: this.endsAt ? Math.max(0, this.endsAt - Date.now()) : null,
       peeks,
-      pendingGive: this.pendingGives.get(viewerId) || null,
-      gives: [...this.pendingGives].map(([from, g]) => ({ from, to: g.to })),
       results: this.results,
       log: this.log.slice(-25),
     };
