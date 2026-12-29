@@ -134,7 +134,6 @@ footer { display: flex; align-items: center; justify-content: space-between; gap
 .mdots { display: flex; gap: 6px; justify-content: center; }
 .mdot { width: 12px; height: 12px; border-radius: 50%; background: #2e4236; }
 .mdot.cur { background: var(--accent); } .mdot.ok { background: #7ee787; } .mdot.no { background: #ff7b72; }
-.math-note { margin-right: auto; align-self: center; color: var(--accent); font-size: 13px; }
 button.mode.on { background: #3b5546; border-color: var(--text); font-weight: 700; }
 button.mode.hard.on { background: #c0392b; border-color: transparent; }
 #toasts { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; z-index: 90; pointer-events: none; }

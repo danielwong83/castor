@@ -283,7 +283,9 @@
     const log = $('#log');
     log.innerHTML = '';
     for (const l of [...state.log].reverse()) { const li = el('li', l.kind); li.textContent = l.text; log.appendChild(li); }
-    $('#roundInfo').textContent = (state.round ? `Round ${state.round}` : 'Lobby') + (state.mode === 'hard' ? ' · HARD' : '');
+    const mi = state.mathInTurns;
+    $('#roundInfo').textContent = (state.round ? `Round ${state.round}` : 'Lobby') + (state.mode === 'hard' ? ' · HARD' : '')
+      + (mi != null ? ` · arithmetic in ${mi} turn${mi === 1 ? '' : 's'}` : '');
     $('#endGameBtn').classList.toggle('hidden', !(state.hostId === myId && state.phase !== 'lobby'));
   }
 
@@ -298,7 +300,7 @@
     if (s.phase === 'lobby') {
       const isHost = s.hostId === myId;
       const hard = s.mode === 'hard';
-      const modeHint = hard ? 'Hard mode: every 3 rounds, everyone answers 5 arithmetic problems (+2 for each wrong).' : 'Normal mode.';
+      const modeHint = hard ? 'Hard mode: every 3 laps of the table, play pauses and everyone answers 5 arithmetic problems (+2 for each wrong).' : 'Normal mode.';
       st.innerHTML = `${s.players.length}/8 players in the room. ${isHost ? 'Choose a mode, then start when everyone is here.' : 'Waiting for the host to start…'}<div class="hint">${modeHint} Share the invite link so others can join.</div>`;
       if (isHost) {
         btn('Normal', () => act('setMode', { mode: 'normal' }), 'mode' + (hard ? '' : ' on'));
@@ -309,7 +311,7 @@
     }
     if (s.phase === 'math') {
       const left = s.math.progress.filter((x) => x.answered < s.math.count).map((x) => playerById(x.id)?.name).filter(Boolean);
-      st.innerHTML = `<b>Arithmetic round!</b> Time left: <span class="final-count"></span>s<div class="hint">${left.length ? 'Still answering: ' + escapeHtml(left.join(', ')) : 'Everyone is done.'}</div>`;
+      st.innerHTML = `<b>Arithmetic break!</b> The round carries on afterwards. Time left: <span class="final-count"></span>s<div class="hint">${left.length ? 'Still answering: ' + escapeHtml(left.join(', ')) : 'Everyone is done.'}</div>`;
       updateCountdown();
       return;
     }
@@ -373,10 +375,8 @@
     box.innerHTML = `<h2>Round ${state.round} results</h2><table><tr><th>Player</th><th>Hand</th><th>Points</th><th>Total</th></tr>${rows}</table><div class="actions"></div>`;
     const a = box.querySelector('.actions');
     const view = el('button', '', 'View table'); view.onclick = () => { resultsHidden = true; render(); }; a.appendChild(view);
-    if (state.hostId === myId) { const nb = el('button', 'primary', mathNext() ? 'Arithmetic round' : 'Next round'); nb.onclick = () => act('start'); a.appendChild(nb); }
-    if (mathNext()) a.insertBefore(el('div', 'math-note', 'Hard mode: 5 arithmetic problems before the next round'), a.firstChild);
+    if (state.hostId === myId) { const nb = el('button', 'primary', 'Next round'); nb.onclick = () => act('start'); a.appendChild(nb); }
   }
-  const mathNext = () => state.mode === 'hard' && state.phase === 'reveal' && state.round > 0 && state.round % 3 === 0;
 
   // ---------- Hard mode arithmetic ----------
   // The panel is rebuilt only when the problem changes, so other players'
@@ -393,7 +393,7 @@
       toast(d.correct ? `✓ ${d.text} = ${d.answer}` : `✗ ${d.text} = ${d.answer} (you said ${d.given})`, d.correct ? 'snap' : 'bad');
     }
     mathSeen = m.done.length;
-    const k = `${state.round}:${m.done.length}`;
+    const k = `${state.math.seq}:${m.done.length}`;
     if (k === mathKey) return updateCountdown();
     mathKey = k;
     const n = state.math.count;
@@ -402,7 +402,7 @@
       return `<span class="mdot ${d ? (d.correct ? 'ok' : 'no') : i === m.done.length ? 'cur' : ''}"></span>`;
     }).join('');
     if (m.current) {
-      box.innerHTML = `<h2>Arithmetic round</h2><div class="mdots">${dots}</div>
+      box.innerHTML = `<h2>Arithmetic break</h2><div class="mdots">${dots}</div>
         <div class="mq">${escapeHtml(m.current)} = </div>
         <form class="mform"><input class="mans" inputmode="numeric" autocomplete="off" maxlength="6" autofocus><button class="primary">Answer</button></form>
         <div class="hint">Problem ${m.done.length + 1} of ${n} · <span class="final-count"></span>s left · +${state.math.penalty} for each wrong or unanswered</div>`;

@@ -542,13 +542,27 @@ test('host can end the game: back to lobby, scores reset, final scores logged', 
 });
 
 // ---------- Hard mode ----------
-function playRoundToReveal(g) { g.clearTimers(); g.endRound(); }
 function answerAll(g, pid, rightCount) {
   const set = g.math.sets.get(pid);
   for (let i = 0; i < set.problems.length; i++) {
     const ans = set.problems[i].answer;
     g.act(pid, 'answer', { answer: String(i < rightCount ? ans : ans + 1) });
   }
+}
+// One simple turn: draw from the deck and discard it (skipping any power).
+function takeTurn(g) {
+  const p = g.current();
+  g.act(p.id, 'drawDeck');
+  g.act(p.id, 'discardHeld');
+  if (g.turnPhase === 'power' && g.current().id === p.id) g.act(p.id, 'skip');
+}
+function hardGame(n) {
+  const g = new Game('T');
+  for (let i = 0; i < n; i++) g.addPlayer('h' + i, 'H' + i);
+  g.act('h0', 'setMode', { mode: 'hard' });
+  g.act('h0', 'start');
+  for (let i = 0; i < n; i++) g.act('h' + i, 'ready');
+  return g;
 }
 
 test('problems: whole numbers, ranges respected, answers correct', () => {
@@ -579,80 +593,97 @@ test('only the host can set the mode, and only in the lobby', () => {
   assert.throws(() => g.act('a', 'setMode', { mode: 'normal' }), /before the game starts/);
 });
 
-test('normal mode never has an arithmetic round', () => {
-  const g = new Game('T'); g.addPlayer('a', 'A'); g.addPlayer('b', 'B');
-  for (let r = 0; r < 4; r++) { g.act('a', 'start'); playRoundToReveal(g); }
-  g.act('a', 'start');
-  assert.strictEqual(g.phase, 'peek');
-  assert.strictEqual(g.round, 5);
+test('normal mode never has an arithmetic break', () => {
+  const g = setup(3);
+  for (let i = 0; i < 30; i++) takeTurn(g);
+  assert.strictEqual(g.phase, 'play');
+  assert.strictEqual(g.view('p0').mathInTurns, null);
   g.clearTimers();
 });
 
-test('hard mode: arithmetic after rounds 3 and 6, penalties applied, then next round', () => {
-  const g = new Game('T'); g.addPlayer('a', 'A'); g.addPlayer('b', 'B');
-  g.act('a', 'setMode', { mode: 'hard' });
-  for (let r = 0; r < 3; r++) {
-    g.act('a', 'start');
-    assert.strictEqual(g.phase, 'peek', `round ${g.round} starts normally`);
-    playRoundToReveal(g);
-  }
+test('hard mode: arithmetic after 3 laps, mid-round; penalties; then the same round carries on', () => {
+  const g = hardGame(3);
   for (const p of g.players) p.score = 0;
-  g.act('a', 'start');
+  for (let i = 0; i < 8; i++) takeTurn(g);
+  assert.strictEqual(g.phase, 'play');
+  assert.strictEqual(g.view('h0').mathInTurns, 1);
+  const nextUp = g.players[(g.turn + 1) % 3].id;
+  takeTurn(g); // 9th turn = 3 laps of 3 players
   assert.strictEqual(g.phase, 'math');
-  assert.throws(() => g.act('a', 'start'), /Arithmetic/);
+  assert.strictEqual(g.round, 1);
+  // play is paused: no turns, no snaps, no out-of-turn pickups
+  assert.throws(() => g.act(nextUp, 'drawDeck'));
+  assert.throws(() => g.act('h1', 'snap', { owner: 'h1', slot: 0 }), /Not now/);
   // each player sees only their own current problem
-  const va = g.view('a');
-  assert.strictEqual(va.math.mine.current, g.math.sets.get('a').problems[0].text);
-  assert.ok(!JSON.stringify(va).includes('"problems"'));
-  assert.throws(() => g.act('a', 'answer', { answer: '1.5' }), /whole number/);
-  answerAll(g, 'a', 5);
+  const v = g.view('h0');
+  assert.strictEqual(v.math.mine.current, g.math.sets.get('h0').problems[0].text);
+  assert.ok(!JSON.stringify(v).includes('"problems"'));
+  assert.throws(() => g.act('h0', 'answer', { answer: '1.5' }), /whole number/);
+  answerAll(g, 'h0', 5);
+  answerAll(g, 'h1', 3);
   assert.strictEqual(g.phase, 'math', 'waits for everyone');
-  assert.throws(() => g.act('a', 'answer', { answer: '1' }), /finished/);
-  answerAll(g, 'b', 3);
-  assert.strictEqual(g.phase, 'peek');
-  assert.strictEqual(g.round, 4);
-  assert.strictEqual(g.player('a').score, 0);
-  assert.strictEqual(g.player('b').score, 4);
-  assert.ok(g.log.some((l) => l.text.includes('A 5/5') && l.text.includes('B 3/5 (+4)')));
-  // rounds 4,5 normal, then arithmetic again after 6
-  playRoundToReveal(g);
-  g.act('a', 'start'); playRoundToReveal(g);
-  g.act('a', 'start'); playRoundToReveal(g);
-  assert.strictEqual(g.round, 6);
-  g.act('a', 'start');
+  assert.throws(() => g.act('h0', 'answer', { answer: '1' }), /finished/);
+  answerAll(g, 'h2', 0);
+  assert.strictEqual(g.phase, 'play');
+  assert.strictEqual(g.round, 1, 'same round');
+  assert.strictEqual(g.turnPhase, 'draw');
+  assert.strictEqual(g.current().id, nextUp, 'the turn that was due goes ahead');
+  assert.deepStrictEqual(g.players.map((p) => p.score), [0, 4, 10]);
+  assert.ok(g.log.some((l) => l.text.includes('H0 5/5') && l.text.includes('H1 3/5 (+4)')));
+  // and again after another 3 laps
+  for (let i = 0; i < 8; i++) takeTurn(g);
+  assert.strictEqual(g.phase, 'play');
+  takeTurn(g);
   assert.strictEqual(g.phase, 'math');
+  g.clearTimers();
+});
+
+test('hard mode: the lap count restarts each round', () => {
+  const g = hardGame(2);
+  for (let i = 0; i < 4; i++) takeTurn(g);
+  g.clearTimers(); g.endRound();
+  g.act('h0', 'start'); g.act('h0', 'ready'); g.act('h1', 'ready');
+  assert.strictEqual(g.view('h0').mathInTurns, 6);
   g.clearTimers();
 });
 
 test('hard mode: time running out counts unanswered problems as wrong', () => {
-  const g = new Game('T'); g.addPlayer('a', 'A'); g.addPlayer('b', 'B');
-  g.act('a', 'setMode', { mode: 'hard' });
-  for (let r = 0; r < 3; r++) { g.act('a', 'start'); playRoundToReveal(g); }
+  const g = hardGame(2);
   for (const p of g.players) p.score = 0;
-  g.act('a', 'start');
-  answerAll(g, 'a', 2);
+  for (let i = 0; i < 6; i++) takeTurn(g);
+  assert.strictEqual(g.phase, 'math');
+  answerAll(g, 'h0', 2);
   g.finishMath(); // what the timer does
-  assert.strictEqual(g.player('a').score, 6);
-  assert.strictEqual(g.player('b').score, 10);
-  assert.strictEqual(g.phase, 'peek');
+  assert.strictEqual(g.player('h0').score, 6);
+  assert.strictEqual(g.player('h1').score, 10);
+  assert.strictEqual(g.phase, 'play');
+  g.clearTimers();
+});
+
+test('hard mode: no arithmetic break once play reaches the Castor caller', () => {
+  const g = hardGame(2);
+  for (let i = 0; i < 4; i++) takeTurn(g);
+  g.act(g.current().id, 'callCastor');
+  takeTurn(g); takeTurn(g); // 6th turn would be the break, but play is back to the caller
+  assert.strictEqual(g.turnPhase, 'ending');
   g.clearTimers();
 });
 
 test('hard mode: a player leaving during arithmetic does not block it', () => {
-  const g = new Game('T'); ['a', 'b', 'c'].forEach((id) => g.addPlayer(id, id));
-  g.act('a', 'setMode', { mode: 'hard' });
-  for (let r = 0; r < 3; r++) { g.act('a', 'start'); playRoundToReveal(g); }
-  g.act('a', 'start');
-  answerAll(g, 'a', 5); answerAll(g, 'b', 5);
-  g.act('c', 'leave');
-  assert.strictEqual(g.phase, 'peek');
+  const g = hardGame(3);
+  for (let i = 0; i < 9; i++) takeTurn(g);
+  assert.strictEqual(g.phase, 'math');
+  const up = g.current().id;
+  const leaver = g.players.find((p) => p.id !== up).id;
+  for (const p of g.players) if (p.id !== leaver) answerAll(g, p.id, 5);
+  g.act(leaver, 'leave');
+  assert.strictEqual(g.phase, 'play');
+  assert.strictEqual(g.current().id, up);
   g.clearTimers();
   // and dropping below 2 players during arithmetic returns to the lobby
-  const h = new Game('T'); h.addPlayer('a', 'A'); h.addPlayer('b', 'B');
-  h.act('a', 'setMode', { mode: 'hard' });
-  for (let r = 0; r < 3; r++) { h.act('a', 'start'); playRoundToReveal(h); }
-  h.act('a', 'start');
-  h.act('b', 'leave');
+  const h = hardGame(2);
+  for (let i = 0; i < 6; i++) takeTurn(h);
+  h.act('h1', 'leave');
   assert.strictEqual(h.phase, 'lobby');
   assert.strictEqual(h.mode, 'hard', 'mode is kept');
 });
@@ -662,10 +693,17 @@ test('random full games never crash', () => {
     const n = 2 + (run % 7);
     const g = new Game('R');
     for (let i = 0; i < n; i++) g.addPlayer('r' + i, 'R' + i);
+    if (run % 2) g.act('r0', 'setMode', { mode: 'hard' });
     g.act('r0', 'start');
     for (let i = 0; i < n; i++) g.act('r' + i, 'ready');
-    let steps = 0;
-    while (g.phase === 'play' && steps++ < 2000) {
+    let steps = 0, breaks = 0;
+    while ((g.phase === 'play' || g.phase === 'math') && steps++ < 2000) {
+      if (g.phase === 'math') {
+        breaks++;
+        for (const [pid, set] of g.math.sets) while (g.phase === 'math' && set.answers.length < set.problems.length) g.act(pid, 'answer', { answer: String(Math.floor(Math.random() * 30)) });
+        assert.strictEqual(g.phase, 'play');
+        continue;
+      }
       const p = g.current();
       // random snap attempts by anyone
       const sn = g.players[Math.floor(Math.random() * n)];
@@ -698,6 +736,7 @@ test('random full games never crash', () => {
       assert.strictEqual(new Set(all).size, 52, `card conservation (run ${run}, step ${steps})`);
       assert.strictEqual(all.length, 52);
     }
+    if (run % 2 === 0) assert.strictEqual(breaks, 0, 'no arithmetic in normal mode');
     g.clearTimers();
   }
 });

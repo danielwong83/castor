@@ -20,13 +20,14 @@ const T = {
   finalSnaps: 5000,    // after the last turn of a Castor round: snaps still allowed before scoring
   snapCooldown: 1000,  // after a wrong snap
   absentTurn: 15000,   // a disconnected player's turn is skipped after this
-  mathTime: 60000,     // Hard mode: time to answer the arithmetic set
+  mathTime: 30000,     // Hard mode: time to answer the arithmetic set
 };
 
-// Hard mode: after every MATH.every rounds, everyone answers MATH.count
+// Hard mode: within a round, every MATH.everyLaps laps of the table (each
+// player has had that many turns), play pauses and everyone answers MATH.count
 // arithmetic problems. Each wrong or unanswered problem adds MATH.penalty
-// points (lower score is better).
-const MATH = { every: 3, count: 5, penalty: 2 };
+// points (lower score is better). Play then carries on with the same round.
+const MATH = { everyLaps: 3, count: 5, penalty: 2 };
 const MODES = ['normal', 'hard'];
 
 // End-of-round adjustments when someone called Castor (lower score is better).
@@ -87,7 +88,8 @@ class Game {
     this.phase = 'lobby'; // lobby | peek | play | reveal | math (Hard mode only)
     this.mode = 'normal'; // normal | hard, chosen by the host in the lobby
     this.round = 0;
-    this.math = null;     // Hard mode arithmetic: { afterRound, sets: Map(playerId -> { problems, answers }) }
+    this.math = null;     // Hard mode arithmetic: { seq, sets: Map(playerId -> { problems, answers }) }
+    this.mathSeq = 0;
     this.log = [];
     this.logSeq = 0;
     this.timers = new Set();
@@ -106,7 +108,9 @@ class Game {
     this.privateReveals = new Map(); // playerId -> Map(key -> reason)
     this.publicReveals = new Set();  // keys visible to all
     this.snapClosed = new Set();     // discard card ids that have already been snapped on (one snap per discard)
-    this.endsAt = null;              // when the final-snaps window closes
+    this.endsAt = null;              // when the final-snaps window (or Hard mode arithmetic) closes
+    this.turnsSinceMath = 0;         // Hard mode: turns taken this round since the last arithmetic break
+    this.mathTimer = null;
     this.lastWrongSnap = new Map();
     this.results = null;
     this.clearTimers();
@@ -189,15 +193,17 @@ class Game {
     }
     if (!connected && this.phase === 'peek') this.maybeFinishPeek();
     if (!connected && this.phase === 'math') this.maybeFinishMath();
-    if (!connected && this.phase === 'play' && this.current()?.id === id) {
-      this.later(T.absentTurn, () => {
-        if (this.phase === 'play' && this.turnPhase !== 'ending' && this.current()?.id === id && !p.connected) {
-          if (this.held) { this.pushDiscard(this.held.cardId); this.held = null; }
-          this.addLog(`${p.name}'s turn skipped (disconnected)`);
-          this.endTurn();
-        }
-      });
-    }
+    if (!connected && this.phase === 'play' && this.current()?.id === id) this.scheduleAbsentSkip(p);
+  }
+
+  scheduleAbsentSkip(p) {
+    this.later(T.absentTurn, () => {
+      if (this.phase === 'play' && this.turnPhase !== 'ending' && this.current()?.id === p.id && !p.connected) {
+        if (this.held) { this.pushDiscard(this.held.cardId); this.held = null; }
+        this.addLog(`${p.name}'s turn skipped (disconnected)`);
+        this.endTurn();
+      }
+    });
   }
 
   // ---------- round lifecycle ----------
@@ -205,6 +211,7 @@ class Game {
     this.players = this.players.filter((p) => p.connected);
     if (this.players.length < MIN_PLAYERS) fail('Need at least 2 players');
     this.resetRoundState();
+    this.math = null;
     this.round += 1;
     let n = 0;
     for (const s of SUITS) for (const r of RANKS) {
@@ -235,11 +242,11 @@ class Game {
   }
 
   // ---------- Hard mode arithmetic ----------
-  mathDue() {
-    return this.mode === 'hard' && this.phase === 'reveal' && this.round > 0 && this.round % MATH.every === 0
-      && this.math?.afterRound !== this.round;
+  mathTurnsLeft() {
+    return this.mode === 'hard' ? Math.max(0, MATH.everyLaps * this.players.length - this.turnsSinceMath) : null;
   }
 
+  // Pauses the round: no turns or snaps until everyone has answered (or time is up).
   startMath() {
     this.phase = 'math';
     const sets = new Map();
@@ -247,10 +254,11 @@ class Game {
       if (!p.connected) continue;
       sets.set(p.id, { problems: Array.from({ length: MATH.count }, () => makeProblem()), answers: [] });
     }
-    this.math = { afterRound: this.round, sets };
+    this.math = { seq: ++this.mathSeq, sets };
+    this.turnsSinceMath = 0;
     this.endsAt = Date.now() + T.mathTime;
-    this.addLog(`Hard mode: answer ${MATH.count} arithmetic problems! +${MATH.penalty} for each one wrong or unanswered`, 'big');
-    this.later(T.mathTime, () => { if (this.phase === 'math') this.finishMath(); });
+    this.addLog(`Arithmetic break! Answer ${MATH.count} problems. +${MATH.penalty} for each one wrong or unanswered`, 'big');
+    this.mathTimer = this.later(T.mathTime, () => { if (this.phase === 'math') this.finishMath(); });
   }
 
   maybeFinishMath() {
@@ -261,7 +269,7 @@ class Game {
   }
 
   finishMath() {
-    this.clearTimers();
+    if (this.mathTimer) { clearTimeout(this.mathTimer); this.timers.delete(this.mathTimer); this.mathTimer = null; }
     this.endsAt = null;
     const parts = [];
     for (const p of this.players) {
@@ -273,8 +281,14 @@ class Game {
       parts.push(`${p.name} ${right}/${MATH.count}${pen ? ` (+${pen})` : ''}`);
     }
     this.addLog(`Arithmetic results: ${parts.join(', ')}`, 'big');
-    if (this.players.filter((p) => p.connected).length < MIN_PLAYERS) return this.toLobby('Not enough players left — back to the lobby');
-    this.startRound();
+    this.math = null;
+    // Back to the round, with the turn that was about to start.
+    this.phase = 'play';
+    this.turnPhase = 'draw';
+    const cur = this.current();
+    if (cur.id === this.castorCaller) return this.beginFinalSnaps();
+    this.addLog(`Back to the cards: ${cur.name}'s turn`, 'big');
+    if (!cur.connected) this.scheduleAbsentSkip(cur);
   }
 
   a_answer(p, { answer }) {
@@ -315,12 +329,13 @@ class Game {
     this.power = null;
     this.held = null;
     this.turnPhase = 'draw';
+    this.turnsSinceMath += 1;
     const n = this.players.length;
     for (let i = 0; i < n; i++) {
       this.turn = (this.turn + 1) % n;
       const p = this.current();
       if (p.id === this.castorCaller) return this.beginFinalSnaps();
-      if (p.connected) return;
+      if (p.connected) return this.mathTurnsLeft() === 0 ? this.startMath() : undefined;
       this.addLog(`${p.name} skipped (disconnected)`);
     }
     this.endRound();
@@ -416,7 +431,11 @@ class Game {
     if (this.math) this.math.sets.delete(id);
     if (this.phase !== 'reveal' && this.players.length < 2) return this.toLobby('Not enough players left — back to the lobby');
     if (this.phase === 'peek') return this.maybeFinishPeek();
-    if (this.phase === 'math') return this.maybeFinishMath();
+    if (this.phase === 'math') {
+      if (idx < this.turn) this.turn -= 1;
+      if (this.turn >= this.players.length) this.turn = 0;
+      return this.maybeFinishMath();
+    }
     if (this.phase === 'reveal' && this.results) {
       this.results.totals = this.results.totals.filter((x) => x.id !== id);
       this.results.winners = this.results.winners.filter((x) => x !== id);
@@ -442,9 +461,9 @@ class Game {
 
   toLobby(message) {
     this.resetRoundState();
+    this.math = null;
     this.phase = 'lobby';
     this.round = 0;
-    this.math = null;
     this.players = this.players.filter((p) => p.connected);
     for (const p of this.players) { p.hand = []; p.ready = false; p.score = 0; }
     if (!this.player(this.hostId)) this.hostId = this.players[0]?.id ?? null;
@@ -474,9 +493,7 @@ class Game {
 
   a_start(p) {
     if (p.id !== this.hostId) fail('Only the host can start');
-    if (this.phase === 'math') fail('Arithmetic in progress');
     if (this.phase !== 'lobby' && this.phase !== 'reveal') fail('Round in progress');
-    if (this.mathDue()) return this.startMath();
     this.startRound();
   }
 
@@ -665,6 +682,7 @@ class Game {
     if (this.phase === 'math') {
       const mine = this.math.sets.get(viewerId);
       math = {
+        seq: this.math.seq,
         count: MATH.count,
         penalty: MATH.penalty,
         progress: [...this.math.sets].map(([id, s]) => ({ id, answered: s.answers.length })),
@@ -679,6 +697,7 @@ class Game {
       code: this.code,
       mode: this.mode,
       math,
+      mathInTurns: this.phase === 'play' ? this.mathTurnsLeft() : null,
       you: viewerId,
       hostId: this.hostId,
       phase: this.phase,
