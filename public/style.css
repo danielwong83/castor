@@ -122,6 +122,21 @@ footer { display: flex; align-items: center; justify-content: space-between; gap
 #results th { color: var(--muted); font-weight: 500; font-size: 12px; }
 #results tr.win td { color: #7ee787; font-weight: 700; }
 #results .actions { margin-top: 12px; display: flex; gap: 8px; justify-content: flex-end; }
+#math { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); background: var(--panel); border: 1px solid var(--accent); border-radius: 14px; padding: 20px 24px; z-index: 85; box-shadow: 0 10px 40px rgba(0,0,0,.6); min-width: 320px; text-align: center; }
+#math h2 { margin: 0 0 10px; color: var(--accent); }
+#math .mq { font-size: 40px; font-weight: 800; margin: 14px 0; font-variant-numeric: tabular-nums; }
+#math .mform { display: flex; gap: 8px; justify-content: center; }
+#math .mans { width: 140px; margin: 0; font-size: 22px; text-align: center; }
+#math .hint { color: var(--muted); font-size: 13px; margin-top: 12px; }
+#math table { margin: 8px auto 0; border-collapse: collapse; }
+#math td { padding: 3px 10px; text-align: left; font-variant-numeric: tabular-nums; }
+#math tr.win td { color: #7ee787; } #math tr.lose td { color: #ff7b72; }
+.mdots { display: flex; gap: 6px; justify-content: center; }
+.mdot { width: 12px; height: 12px; border-radius: 50%; background: #2e4236; }
+.mdot.cur { background: var(--accent); } .mdot.ok { background: #7ee787; } .mdot.no { background: #ff7b72; }
+.math-note { margin-right: auto; align-self: center; color: var(--accent); font-size: 13px; }
+button.mode.on { background: #3b5546; border-color: var(--text); font-weight: 700; }
+button.mode.hard.on { background: #c0392b; border-color: transparent; }
 #toasts { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; z-index: 90; pointer-events: none; }
 .toast { background: rgba(0,0,0,.85); border: 1px solid var(--line); padding: 8px 14px; border-radius: 10px; animation: toast 3s forwards; text-align: center; }
 .toast.snap { border-color: #7ee787; } .toast.bad { border-color: #ff7b72; } .toast.big { border-color: var(--accent); } .toast.err { border-color: #ff7b72; color: #ffb3ad; }

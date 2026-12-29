@@ -139,6 +139,7 @@
     renderSide();
     renderFooter();
     renderResults();
+    renderMath();
     applyRemoteHovers();
     renderCursorsHeld();
   }
@@ -282,7 +283,7 @@
     const log = $('#log');
     log.innerHTML = '';
     for (const l of [...state.log].reverse()) { const li = el('li', l.kind); li.textContent = l.text; log.appendChild(li); }
-    $('#roundInfo').textContent = state.round ? `Round ${state.round}` : 'Lobby';
+    $('#roundInfo').textContent = (state.round ? `Round ${state.round}` : 'Lobby') + (state.mode === 'hard' ? ' · HARD' : '');
     $('#endGameBtn').classList.toggle('hidden', !(state.hostId === myId && state.phase !== 'lobby'));
   }
 
@@ -296,8 +297,20 @@
 
     if (s.phase === 'lobby') {
       const isHost = s.hostId === myId;
-      st.innerHTML = `${s.players.length}/8 players in the room. ${isHost ? 'Start when everyone is here.' : 'Waiting for the host to start…'}<div class="hint">Share the invite link so others can join.</div>`;
-      if (isHost) btn('Start game', () => act('start'), 'primary').disabled = s.players.length < 2;
+      const hard = s.mode === 'hard';
+      const modeHint = hard ? 'Hard mode: every 3 rounds, everyone answers 5 arithmetic problems (+2 for each wrong).' : 'Normal mode.';
+      st.innerHTML = `${s.players.length}/8 players in the room. ${isHost ? 'Choose a mode, then start when everyone is here.' : 'Waiting for the host to start…'}<div class="hint">${modeHint} Share the invite link so others can join.</div>`;
+      if (isHost) {
+        btn('Normal', () => act('setMode', { mode: 'normal' }), 'mode' + (hard ? '' : ' on'));
+        btn('Hard', () => act('setMode', { mode: 'hard' }), 'mode hard' + (hard ? ' on' : ''));
+        btn('Start game', () => act('start'), 'primary').disabled = s.players.length < 2;
+      }
+      return;
+    }
+    if (s.phase === 'math') {
+      const left = s.math.progress.filter((x) => x.answered < s.math.count).map((x) => playerById(x.id)?.name).filter(Boolean);
+      st.innerHTML = `<b>Arithmetic round!</b> Time left: <span class="final-count"></span>s<div class="hint">${left.length ? 'Still answering: ' + escapeHtml(left.join(', ')) : 'Everyone is done.'}</div>`;
+      updateCountdown();
       return;
     }
     if (s.phase === 'peek') {
@@ -360,7 +373,54 @@
     box.innerHTML = `<h2>Round ${state.round} results</h2><table><tr><th>Player</th><th>Hand</th><th>Points</th><th>Total</th></tr>${rows}</table><div class="actions"></div>`;
     const a = box.querySelector('.actions');
     const view = el('button', '', 'View table'); view.onclick = () => { resultsHidden = true; render(); }; a.appendChild(view);
-    if (state.hostId === myId) { const nb = el('button', 'primary', 'Next round'); nb.onclick = () => act('start'); a.appendChild(nb); }
+    if (state.hostId === myId) { const nb = el('button', 'primary', mathNext() ? 'Arithmetic round' : 'Next round'); nb.onclick = () => act('start'); a.appendChild(nb); }
+    if (mathNext()) a.insertBefore(el('div', 'math-note', 'Hard mode: 5 arithmetic problems before the next round'), a.firstChild);
+  }
+  const mathNext = () => state.mode === 'hard' && state.phase === 'reveal' && state.round > 0 && state.round % 3 === 0;
+
+  // ---------- Hard mode arithmetic ----------
+  // The panel is rebuilt only when the problem changes, so other players'
+  // progress updates don't wipe what you're typing.
+  let mathKey = null, mathSeen = 0;
+  function renderMath() {
+    const box = $('#math');
+    const m = state.phase === 'math' && state.math && state.math.mine;
+    if (!m) { box.classList.add('hidden'); mathKey = null; mathSeen = 0; return; }
+    box.classList.remove('hidden');
+    // feedback for the answer just given
+    if (mathKey !== null && m.done.length > mathSeen) {
+      const d = m.done[m.done.length - 1];
+      toast(d.correct ? `✓ ${d.text} = ${d.answer}` : `✗ ${d.text} = ${d.answer} (you said ${d.given})`, d.correct ? 'snap' : 'bad');
+    }
+    mathSeen = m.done.length;
+    const k = `${state.round}:${m.done.length}`;
+    if (k === mathKey) return updateCountdown();
+    mathKey = k;
+    const n = state.math.count;
+    const dots = Array.from({ length: n }, (_, i) => {
+      const d = m.done[i];
+      return `<span class="mdot ${d ? (d.correct ? 'ok' : 'no') : i === m.done.length ? 'cur' : ''}"></span>`;
+    }).join('');
+    if (m.current) {
+      box.innerHTML = `<h2>Arithmetic round</h2><div class="mdots">${dots}</div>
+        <div class="mq">${escapeHtml(m.current)} = </div>
+        <form class="mform"><input class="mans" inputmode="numeric" autocomplete="off" maxlength="6" autofocus><button class="primary">Answer</button></form>
+        <div class="hint">Problem ${m.done.length + 1} of ${n} · <span class="final-count"></span>s left · +${state.math.penalty} for each wrong or unanswered</div>`;
+      const input = box.querySelector('.mans');
+      box.querySelector('.mform').onsubmit = (e) => {
+        e.preventDefault();
+        const v = input.value.trim();
+        if (!/^-?\d+$/.test(v)) { toast('Enter a whole number', 'err'); return input.focus(); }
+        act('answer', { answer: v });
+      };
+      setTimeout(() => input.focus(), 0);
+    } else {
+      const right = m.done.filter((d) => d.correct).length;
+      const rows = m.done.map((d) => `<tr class="${d.correct ? 'win' : 'lose'}"><td>${escapeHtml(d.text)} = ${d.answer}</td><td>${d.correct ? '✓' : '✗ ' + d.given}</td></tr>`).join('');
+      box.innerHTML = `<h2>${right}/${n} correct</h2><div class="mdots">${dots}</div><table>${rows}</table>
+        <div class="hint">Waiting for the others… <span class="final-count"></span>s left</div>`;
+    }
+    updateCountdown();
   }
 
   // ---------- input ----------

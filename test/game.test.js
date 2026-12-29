@@ -541,6 +541,122 @@ test('host can end the game: back to lobby, scores reset, final scores logged', 
   assert.strictEqual(g.phase, 'peek');
 });
 
+// ---------- Hard mode ----------
+function playRoundToReveal(g) { g.clearTimers(); g.endRound(); }
+function answerAll(g, pid, rightCount) {
+  const set = g.math.sets.get(pid);
+  for (let i = 0; i < set.problems.length; i++) {
+    const ans = set.problems[i].answer;
+    g.act(pid, 'answer', { answer: String(i < rightCount ? ans : ans + 1) });
+  }
+}
+
+test('problems: whole numbers, ranges respected, answers correct', () => {
+  const { makeProblem } = require('../game');
+  const seen = new Set();
+  for (let i = 0; i < 5000; i++) {
+    const p = makeProblem();
+    const m = p.text.match(/^(\d+) ([+−×÷]) (\d+)$/);
+    assert.ok(m, p.text);
+    const a = Number(m[1]), op = m[2], b = Number(m[3]);
+    seen.add(op);
+    assert.ok(Number.isInteger(p.answer) && p.answer >= 0, p.text);
+    if (op === '+') { assert.ok(a >= 1 && a <= 99 && b >= 1 && b <= 99); assert.strictEqual(p.answer, a + b); }
+    if (op === '−') { assert.ok(a >= 1 && a <= 99 && b >= 1 && b <= 99 && a >= b); assert.strictEqual(p.answer, a - b); }
+    if (op === '×') { assert.ok(a <= 15 && b <= 15); assert.strictEqual(p.answer, a * b); }
+    if (op === '÷') { assert.ok(a <= 225 && b <= 15 && p.answer <= 15 && a % b === 0); assert.strictEqual(p.answer, a / b); }
+  }
+  assert.strictEqual(seen.size, 4);
+});
+
+test('only the host can set the mode, and only in the lobby', () => {
+  const g = new Game('T'); g.addPlayer('a', 'A'); g.addPlayer('b', 'B');
+  assert.throws(() => g.act('b', 'setMode', { mode: 'hard' }), /host/);
+  assert.throws(() => g.act('a', 'setMode', { mode: 'insane' }), /Unknown/);
+  g.act('a', 'setMode', { mode: 'hard' });
+  assert.strictEqual(g.view('b').mode, 'hard');
+  g.act('a', 'start');
+  assert.throws(() => g.act('a', 'setMode', { mode: 'normal' }), /before the game starts/);
+});
+
+test('normal mode never has an arithmetic round', () => {
+  const g = new Game('T'); g.addPlayer('a', 'A'); g.addPlayer('b', 'B');
+  for (let r = 0; r < 4; r++) { g.act('a', 'start'); playRoundToReveal(g); }
+  g.act('a', 'start');
+  assert.strictEqual(g.phase, 'peek');
+  assert.strictEqual(g.round, 5);
+  g.clearTimers();
+});
+
+test('hard mode: arithmetic after rounds 3 and 6, penalties applied, then next round', () => {
+  const g = new Game('T'); g.addPlayer('a', 'A'); g.addPlayer('b', 'B');
+  g.act('a', 'setMode', { mode: 'hard' });
+  for (let r = 0; r < 3; r++) {
+    g.act('a', 'start');
+    assert.strictEqual(g.phase, 'peek', `round ${g.round} starts normally`);
+    playRoundToReveal(g);
+  }
+  for (const p of g.players) p.score = 0;
+  g.act('a', 'start');
+  assert.strictEqual(g.phase, 'math');
+  assert.throws(() => g.act('a', 'start'), /Arithmetic/);
+  // each player sees only their own current problem
+  const va = g.view('a');
+  assert.strictEqual(va.math.mine.current, g.math.sets.get('a').problems[0].text);
+  assert.ok(!JSON.stringify(va).includes('"problems"'));
+  assert.throws(() => g.act('a', 'answer', { answer: '1.5' }), /whole number/);
+  answerAll(g, 'a', 5);
+  assert.strictEqual(g.phase, 'math', 'waits for everyone');
+  assert.throws(() => g.act('a', 'answer', { answer: '1' }), /finished/);
+  answerAll(g, 'b', 3);
+  assert.strictEqual(g.phase, 'peek');
+  assert.strictEqual(g.round, 4);
+  assert.strictEqual(g.player('a').score, 0);
+  assert.strictEqual(g.player('b').score, 4);
+  assert.ok(g.log.some((l) => l.text.includes('A 5/5') && l.text.includes('B 3/5 (+4)')));
+  // rounds 4,5 normal, then arithmetic again after 6
+  playRoundToReveal(g);
+  g.act('a', 'start'); playRoundToReveal(g);
+  g.act('a', 'start'); playRoundToReveal(g);
+  assert.strictEqual(g.round, 6);
+  g.act('a', 'start');
+  assert.strictEqual(g.phase, 'math');
+  g.clearTimers();
+});
+
+test('hard mode: time running out counts unanswered problems as wrong', () => {
+  const g = new Game('T'); g.addPlayer('a', 'A'); g.addPlayer('b', 'B');
+  g.act('a', 'setMode', { mode: 'hard' });
+  for (let r = 0; r < 3; r++) { g.act('a', 'start'); playRoundToReveal(g); }
+  for (const p of g.players) p.score = 0;
+  g.act('a', 'start');
+  answerAll(g, 'a', 2);
+  g.finishMath(); // what the timer does
+  assert.strictEqual(g.player('a').score, 6);
+  assert.strictEqual(g.player('b').score, 10);
+  assert.strictEqual(g.phase, 'peek');
+  g.clearTimers();
+});
+
+test('hard mode: a player leaving during arithmetic does not block it', () => {
+  const g = new Game('T'); ['a', 'b', 'c'].forEach((id) => g.addPlayer(id, id));
+  g.act('a', 'setMode', { mode: 'hard' });
+  for (let r = 0; r < 3; r++) { g.act('a', 'start'); playRoundToReveal(g); }
+  g.act('a', 'start');
+  answerAll(g, 'a', 5); answerAll(g, 'b', 5);
+  g.act('c', 'leave');
+  assert.strictEqual(g.phase, 'peek');
+  g.clearTimers();
+  // and dropping below 2 players during arithmetic returns to the lobby
+  const h = new Game('T'); h.addPlayer('a', 'A'); h.addPlayer('b', 'B');
+  h.act('a', 'setMode', { mode: 'hard' });
+  for (let r = 0; r < 3; r++) { h.act('a', 'start'); playRoundToReveal(h); }
+  h.act('a', 'start');
+  h.act('b', 'leave');
+  assert.strictEqual(h.phase, 'lobby');
+  assert.strictEqual(h.mode, 'hard', 'mode is kept');
+});
+
 test('random full games never crash', () => {
   for (let run = 0; run < 200; run++) {
     const n = 2 + (run % 7);
